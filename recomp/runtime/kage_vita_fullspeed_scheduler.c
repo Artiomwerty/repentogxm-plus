@@ -97,6 +97,10 @@ static uint32_t s_floor_debt_head_stale;
 # define KAGE_VITA_KEEP_SPEED_HOLD 15u
 static uint32_t s_keep_speed_hold;
 static uint32_t s_keep_speed_logged;
+/* Render time per presented frame beyond the last sample: a Render that
+ * waits for the GPU alternates with a short one, and the short sample alone
+ * would admit the next long wait. */
+static uint64_t s_keep_speed_previous_render_units;
 #endif
 #if defined(ISAAC_VITA_FULLSPEED_ADMIT_SLACK_US) && ISAAC_VITA_FULLSPEED_ADMIT_SLACK_US
 # if !defined(KAGE_VITA_FLOOR_DEBT_MODE)
@@ -850,17 +854,20 @@ static uint32_t kage_vita_fullspeed_keep_speed_skip(uint64_t now_units)
 {
     uint64_t limit_units = s_next_game_due_units + KAGE_VITA_KEEP_SPEED_CAP_UNITS;
     uint64_t period_units = KAGE_VITA_FULLSPEED_GAME_TICK_UNITS;
+    uint64_t render_units = s_last_render_units;
     uint32_t max_skips;
 
+    if (s_keep_speed_previous_render_units > render_units)
+        render_units = s_keep_speed_previous_render_units;
     if (limit_units < s_next_game_due_units ||
-            s_last_render_units > UINT64_MAX - now_units ||
-            now_units + s_last_render_units <= limit_units)
+            render_units > UINT64_MAX - now_units ||
+            now_units + render_units <= limit_units)
         return 0u;
     /* Two skips in a row only where they do hold full speed (never under 10
      * presents per second); a longer Update slows the game down anyway, so
      * keep every second frame there. */
     max_skips = s_last_update_units < period_units &&
-        s_last_render_units <= 3u * (period_units - s_last_update_units) ?
+        render_units <= 3u * (period_units - s_last_update_units) ?
             2u : 1u;
     return s_consecutive_full_render_skips < max_skips;
 }
@@ -1174,6 +1181,7 @@ static void kage_vita_fullspeed_scheduler_clear(uint32_t runtime_enabled)
 #if defined(KAGE_VITA_KEEP_SPEED)
     s_keep_speed_hold = 0u;
     s_keep_speed_logged = 0u;
+    s_keep_speed_previous_render_units = 0u;
 #endif
     s_logged = 0u;
     s_disable_logged = 0u;
@@ -2416,6 +2424,10 @@ void kage_vita_fullspeed_scheduler_note_render_return(void)
             now_us >= s_render_entry_us &&
             kage_vita_fullspeed_clock_units(
                 now_us - s_render_entry_us, &elapsed_units)) {
+#if defined(KAGE_VITA_KEEP_SPEED)
+        s_keep_speed_previous_render_units =
+            s_have_last_render ? s_last_render_units : 0u;
+#endif
         s_last_render_units = elapsed_units;
         s_have_last_render = 1u;
 #if defined(KAGE_VITA_GL_ADMIT_WAIT)

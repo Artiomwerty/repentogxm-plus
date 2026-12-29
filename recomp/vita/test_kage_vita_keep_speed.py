@@ -59,7 +59,7 @@ def main() -> None:
                     Path(folder) / "refused"), capture_output=True, text=True)
         assert refused.returncode and "keep speed owns" in refused.stderr
     stock, keep = results
-    assert len(stock) == len(keep) == 25
+    assert len(stock) == len(keep) == 29
     for key, (ups, fps, gap, secmax, disabled, line) in keep.items():
         kind, update, render = key
         assert not disabled, line
@@ -72,8 +72,11 @@ def main() -> None:
             assert ups > stock[key][0], line
             if update <= 18000:
                 assert ups >= 29.4 and fps >= 10.0 and gap <= 3, line
+        if kind.startswith("gpu"):         # GPU-bound: never slower, no less drawn
+            assert ups > stock[key][0] + 0.5 and fps > stock[key][1], line
+            assert ups >= 27.5, line
     before, after = (r[("steady", 12000, 28000)] for r in (stock, keep))
-    print(f"Vita keep speed: PASS (25 loads; 12+28 ms room: "
+    print(f"Vita keep speed: PASS (29 loads; 12+28 ms room: "
           f"{before[0]:.2f} -> {after[0]:.2f} updates/s, "
           f"{before[1]:.2f} -> {after[1]:.2f} frames/s; light rooms stock)")
 

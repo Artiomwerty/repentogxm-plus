@@ -24,6 +24,11 @@ void kage_vita_backend_admit_behind_refused(
 void kage_vita_backend_admit_behind_admitted(void) {}
 uint32_t kage_vita_backend_admit_behind_hold_take(void) { return 0u; }
 
+/* Laser rooms: the GPU (or the GL thread) needs s_gpu_us per frame and
+ * Present waits until the frame before the last one submitted is done. */
+static uint32_t s_gpu_us;
+static uint64_t s_gpu_done;
+
 static uint32_t s_rng;
 static uint32_t jitter(uint32_t us, uint32_t percent)
 {
@@ -44,6 +49,7 @@ static void run(const char *name, uint32_t update, uint32_t render,
     s_rng = 1u;
     s_now = start_us;
     s_disabled = 0u;
+    s_gpu_done = 0u;
     kage_vita_fullspeed_scheduler_reset();
     for (i = 0u; s_now < end_us; ++i) {
         kage_vita_fullspeed_scheduler_note_loop_head();
@@ -81,6 +87,11 @@ static void run(const char *name, uint32_t update, uint32_t render,
                 0x10000000u, counter, 1u);
             s_now += jitter(render, percent);
             kage_vita_fullspeed_scheduler_note_present();
+            if (s_gpu_us) {
+                if (s_gpu_done > s_now)
+                    s_now = s_gpu_done;
+                s_gpu_done = s_now + s_gpu_us;
+            }
             kage_vita_fullspeed_scheduler_note_render_return();
             ++presents;
             since = 0u;
@@ -108,6 +119,13 @@ int main(void)
     }
     run("stall", 12000u, 28000u, 0u, 800000u, 0u);
     run("menu", 12000u, 28000u, 0u, 0u, 1u);
+    for (s_gpu_us = 30000u; s_gpu_us <= 90000u; s_gpu_us += 20000u) {
+        char name[16];
+
+        snprintf(name, sizeof name, "gpu%u", s_gpu_us / 1000u);
+        run(name, 12000u, 10000u, 10u, 0u, 0u);
+    }
+    s_gpu_us = 0u;
     run("lightmenu", 5000u, 8000u, 0u, 0u, 1u);
     return 0;
 }
