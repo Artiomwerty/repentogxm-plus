@@ -414,6 +414,38 @@ void isaac_vita_audio_cooperative_save_poll(CPU *__restrict c)
         c, ISAAC_VITA_AUDIO_SAVE_COOPERATIVE_INTERVAL_US, "save");
 }
 
+#if defined(ISAAC_VITA_LOAD_MUSIC_FEED)
+/* Room for a nested Sound::Manager::Update; a deeper guest stack skips. */
+# define LOAD_MUSIC_FEED_STACK_BYTES 0x10000U
+static const CPU *s_load_music_feed_owner;
+
+void isaac_vita_load_music_feed_own(const CPU *__restrict c)
+{
+    s_load_music_feed_owner = c;
+}
+
+void isaac_vita_load_music_feed(CPU *__restrict c)
+{
+    if (c == NULL || c != s_load_music_feed_owner || c->fault ||
+            c->stack_floor >= c->esp ||
+            c->esp - c->stack_floor < LOAD_MUSIC_FEED_STACK_BYTES)
+        return;
+    audio_cooperative_poll_interval(
+        c, ISAAC_VITA_AUDIO_SAVE_COOPERATIVE_INTERVAL_US, "load");
+}
+
+/* ImageManager::Load, --wrap: feed once the image is loaded and the manager
+ * Mutex released.  The poll restores the whole CPU, so the caller sees
+ * exactly what Load returned. */
+void __real_sub_0056c7e0(CPU *__restrict c);
+void __wrap_sub_0056c7e0(CPU *__restrict c);
+void __wrap_sub_0056c7e0(CPU *__restrict c)
+{
+    __real_sub_0056c7e0(c);
+    isaac_vita_load_music_feed(c);
+}
+#endif
+
 #else
 
 void isaac_vita_audio_cooperative_poll(CPU *__restrict c)

@@ -1704,6 +1704,13 @@ if(ISAAC_VITA_SFX_FLOOR_PRELOAD AND
   message(FATAL_ERROR
     "ISAAC_VITA_SFX_FLOOR_PRELOAD needs the generated runtime, TRANSLATED_CPU, KAGE and AUDIO")
 endif()
+# Keep music playing through long loads (host_vita_audio_cooperative.c).
+option(ISAAC_VITA_LOAD_MUSIC_FEED
+       "Run the throttled Sound::Manager::Update safe point between the sounds of the floor preload and after each ImageManager::Load (--wrap=sub_0056c7e0), so queued music does not run dry during a load" OFF)
+if(ISAAC_VITA_LOAD_MUSIC_FEED AND NOT ISAAC_VITA_SFX_FLOOR_PRELOAD)
+  message(FATAL_ERROR
+    "ISAAC_VITA_LOAD_MUSIC_FEED requires ISAAC_VITA_SFX_FLOOR_PRELOAD=ON (its Level::Init seam names the game thread)")
+endif()
 if(ISAAC_VITA_SFX_FLOOR_PRELOAD AND ISAAC_VITA_UPDATE_PROBE)
   message(FATAL_ERROR
     "ISAAC_VITA_SFX_FLOOR_PRELOAD and ISAAC_VITA_UPDATE_PROBE both --wrap sub_00311e60 (Level::Init); build them separately")
@@ -7284,6 +7291,18 @@ else()
     message(STATUS
       "Isaac Vita SFX floor preload: Level::Init sub_00311e60 wrapped in "
       "${ISAAC_SFXP_OWNER}, reserve ${ISAAC_VITA_SFX_FLOOR_PRELOAD_RESERVE_MB} MiB")
+    if(ISAAC_VITA_LOAD_MUSIC_FEED)
+      # Calls inside the image loader's own generated unit bypass --wrap: they
+      # are only not fed there.
+      set_property(SOURCE
+        "${ISAAC_RUNTIME}/host_vita_sfx_floor_preload.c"
+        "${ISAAC_RUNTIME}/host_vita_audio_cooperative.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS ISAAC_VITA_LOAD_MUSIC_FEED=1)
+      target_link_options(isaac_first_arm_fault PRIVATE
+        -Wl,--wrap=sub_0056c7e0)
+      message(STATUS
+        "Isaac Vita load music feed: floor sounds and ImageManager::Load")
+    endif()
     if(ISAAC_VITA_SFX_FIGHT_PRELOAD)
       # Same unit, one more list; no new source, link option or symbol.
       set_property(SOURCE "${ISAAC_RUNTIME}/host_vita_sfx_floor_preload.c"

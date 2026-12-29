@@ -110,6 +110,11 @@ int isaac_vita_audio_materialization_ready(void);
 /* host_vita_heap.h: durable fail-closed heap state (0 without overflow). */
 int isaac_vita_guest_heap_terminal(void);
 
+#if defined(ISAAC_VITA_LOAD_MUSIC_FEED)
+void isaac_vita_load_music_feed_own(const CPU *__restrict c);
+void isaac_vita_load_music_feed(CPU *__restrict c);
+#endif
+
 void __real_sub_00311e60(CPU *__restrict c);
 void __wrap_sub_00311e60(CPU *__restrict c);
 /* SoundEffect::Load, the edge Play takes at 0x488e8c. */
@@ -423,6 +428,11 @@ static int sfxp_walk(CPU *__restrict c, uint32_t sfx, const sfxp_sound *list,
                            (unsigned)(list[i].kib + (pool_reserve >> 10)));
             continue;
         }
+#if defined(ISAAC_VITA_LOAD_MUSIC_FEED)
+        isaac_vita_load_music_feed(c);
+        if (c->fault)
+            return 0;
+#endif
         samples = ld32(entry + SFXP_ENTRY_SAMPLES);
         t0 = sfxp_now_us();
         if (!sfxp_load(c, entry))
@@ -674,6 +684,9 @@ void __wrap_sub_00311e60(CPU *__restrict c)
                        ISAAC_VITA_SFX_FLOOR_PRELOAD_BUILD_ID);
 #endif
     }
+#if defined(ISAAC_VITA_LOAD_MUSIC_FEED)
+    isaac_vita_load_music_feed_own(c);
+#endif
     __real_sub_00311e60(c);
     sfxp_after_level_init(c, level);
 #if defined(ISAAC_VITA_IMAGE_PRELOAD)

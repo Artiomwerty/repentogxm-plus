@@ -12,4 +12,13 @@ void isaac_vita_audio_cooperative_poll(CPU *__restrict c);
  * pay for another synchronous Sound::Manager::Update. */
 void isaac_vita_audio_cooperative_save_poll(CPU *__restrict c);
 
+#if defined(ISAAC_VITA_LOAD_MUSIC_FEED)
+/* ISAAC_VITA_LOAD_MUSIC_FEED: the same safe point (save cadence, 50 ms)
+ * between the sounds and after each image a long load reads, so music queued
+ * before the load does not run dry.  Level::Init names the game thread's CPU;
+ * until then, and on any other CPU, the feed does nothing. */
+void isaac_vita_load_music_feed_own(const CPU *__restrict c);
+void isaac_vita_load_music_feed(CPU *__restrict c);
+#endif
+
 #endif
