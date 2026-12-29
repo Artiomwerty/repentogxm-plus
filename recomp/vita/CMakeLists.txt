@@ -1788,6 +1788,14 @@ if(ISAAC_VITA_FULLSPEED_RENDER_COST_EXCLUDES_PRESENT AND
   message(FATAL_ERROR
     "ISAAC_VITA_FULLSPEED_RENDER_COST_EXCLUDES_PRESENT requires ISAAC_VITA_FULLSPEED_SCHEDULER=ON")
 endif()
+# Keep speed: a render-bound room drops Renders instead of slowing the game.
+option(ISAAC_VITA_FULLSPEED_KEEP_SPEED
+       "When one Game update plus one Render exceed 33.3 ms, skip Renders and repay late updates instead of slowing the simulation" OFF)
+if(ISAAC_VITA_FULLSPEED_KEEP_SPEED AND
+   NOT ISAAC_VITA_FULLSPEED_SCHEDULER)
+  message(FATAL_ERROR
+    "ISAAC_VITA_FULLSPEED_KEEP_SPEED requires ISAAC_VITA_FULLSPEED_SCHEDULER=ON")
+endif()
 # S5 floor debt (ISAAC_VITA_FULLSPEED_FLOOR_DEBT): the 30-UPS
 # floor keeps up to CAP us of a late Game::Update start as debt, so the
 # next floor is max(old floor, now - CAP, this full head's 60-Hz deadline) +
@@ -11194,6 +11202,16 @@ else()
             ISAAC_VITA_FULLSPEED_RENDER_COST_EXCLUDES_PRESENT=1)
         message(STATUS
           "Isaac Vita cadence: interpolated-frame admission cost=Render body + recurring Present wait (experimental)")
+      endif()
+      if(ISAAC_VITA_FULLSPEED_KEEP_SPEED)
+        # The scheduler unit only; FLOOR_DEBT / HEAD_ADVANCE are refused by
+        # its #error.
+        set_property(SOURCE
+          "${ISAAC_RUNTIME}/kage_vita_fullspeed_scheduler.c"
+          APPEND PROPERTY COMPILE_DEFINITIONS
+            ISAAC_VITA_FULLSPEED_KEEP_SPEED=1)
+        message(STATUS
+          "Isaac Vita cadence: keep speed (render-bound rooms skip frames)")
       endif()
       if(ISAAC_VITA_FULLSPEED_FLOOR_DEBT_MODE)
         # S5: the scheduler unit (policy + counters) and the phase profile

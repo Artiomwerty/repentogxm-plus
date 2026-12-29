@@ -76,6 +76,28 @@ static uint32_t s_slack_admit_pending;
  * pace: the grid moved without the floor, so the next pace keeps nothing. */
 static uint32_t s_floor_debt_head_stale;
 #endif
+#if defined(ISAAC_VITA_FULLSPEED_KEEP_SPEED) && ISAAC_VITA_FULLSPEED_KEEP_SPEED
+/* Keep speed: when one Game::Update plus one Render no longer fit a 30-Hz
+ * period, stock presents every full phase and lets the simulation slow down
+ * (slow motion).  This mode drops Renders instead: a late start is kept as
+ * debt, and the full-phase Render that would push the next start past the
+ * debt cap is skipped, so the updates after it catch up.  It acts only while
+ * the loop is render-bound (and HOLD updates after); otherwise every
+ * decision is stock.  An update that alone exceeds the period cannot be
+ * repaid by skipping Renders: the game still slows down there. */
+# if (defined(ISAAC_VITA_FULLSPEED_FLOOR_DEBT) && ISAAC_VITA_FULLSPEED_FLOOR_DEBT) || \
+     defined(KAGE_VITA_HEAD_ADVANCE)
+#  error "keep speed owns the Game floor debt: build it without FLOOR_DEBT and HEAD_ADVANCE"
+# endif
+# define KAGE_VITA_KEEP_SPEED 1
+/* Largest lateness repaid: one Game tick. */
+# define KAGE_VITA_KEEP_SPEED_CAP_UNITS ((uint64_t)KAGE_VITA_FULLSPEED_GAME_TICK_UNITS)
+/* A start this late is a load or a stall: drop it, as stock does. */
+# define KAGE_VITA_KEEP_SPEED_STALE_UNITS (3u * KAGE_VITA_KEEP_SPEED_CAP_UNITS)
+# define KAGE_VITA_KEEP_SPEED_HOLD 15u
+static uint32_t s_keep_speed_hold;
+static uint32_t s_keep_speed_logged;
+#endif
 #if defined(ISAAC_VITA_FULLSPEED_ADMIT_SLACK_US) && ISAAC_VITA_FULLSPEED_ADMIT_SLACK_US
 # if !defined(KAGE_VITA_FLOOR_DEBT_MODE)
 #  error "admit slack without floor debt lowers UPS: never ship it alone"
@@ -794,6 +816,56 @@ static void kage_vita_fullspeed_finish_previous_tick(void)
     }
 }
 
+#if defined(KAGE_VITA_KEEP_SPEED)
+static uint32_t kage_vita_fullspeed_keep_speed_bound(void)
+{
+    return s_have_last_update && s_have_last_render &&
+        s_last_update_units <= UINT64_MAX - s_last_render_units &&
+        s_last_update_units + s_last_render_units >=
+            KAGE_VITA_FULLSPEED_GAME_TICK_UNITS;
+}
+
+/* Anchor of the next Game floor after a late start (see above). */
+static uint64_t kage_vita_fullspeed_keep_speed_anchor(
+    uint32_t waited_for_floor, uint64_t now_units, uint64_t stock_anchor_units)
+{
+    uint64_t late_units;
+
+    if (kage_vita_fullspeed_keep_speed_bound())
+        s_keep_speed_hold = KAGE_VITA_KEEP_SPEED_HOLD;
+    else if (s_keep_speed_hold)
+        --s_keep_speed_hold;
+    if (!s_keep_speed_hold || waited_for_floor || !s_have_game_due ||
+            now_units <= s_next_game_due_units)
+        return stock_anchor_units;
+    late_units = now_units - s_next_game_due_units;
+    if (late_units >= KAGE_VITA_KEEP_SPEED_STALE_UNITS)
+        return stock_anchor_units;
+    return now_units - (late_units < KAGE_VITA_KEEP_SPEED_CAP_UNITS ?
+        late_units : KAGE_VITA_KEEP_SPEED_CAP_UNITS);
+}
+
+/* Full phase, render-bound: 1 = skip this Render to hold the game speed. */
+static uint32_t kage_vita_fullspeed_keep_speed_skip(uint64_t now_units)
+{
+    uint64_t limit_units = s_next_game_due_units + KAGE_VITA_KEEP_SPEED_CAP_UNITS;
+    uint64_t period_units = KAGE_VITA_FULLSPEED_GAME_TICK_UNITS;
+    uint32_t max_skips;
+
+    if (limit_units < s_next_game_due_units ||
+            s_last_render_units > UINT64_MAX - now_units ||
+            now_units + s_last_render_units <= limit_units)
+        return 0u;
+    /* Two skips in a row only where they do hold full speed (never under 10
+     * presents per second); a longer Update slows the game down anyway, so
+     * keep every second frame there. */
+    max_skips = s_last_update_units < period_units &&
+        s_last_render_units <= 3u * (period_units - s_last_update_units) ?
+            2u : 1u;
+    return s_consecutive_full_render_skips < max_skips;
+}
+#endif
+
 static void kage_vita_fullspeed_pace_game_update(void)
 {
     uint64_t now_us;
@@ -931,12 +1003,28 @@ static void kage_vita_fullspeed_pace_game_update(void)
     floor_anchor_units = kage_vita_fullspeed_floor_debt_anchor(
         waited_for_floor, now_units, floor_anchor_units);
 #endif
+#if defined(KAGE_VITA_KEEP_SPEED)
+    floor_anchor_units = kage_vita_fullspeed_keep_speed_anchor(
+        waited_for_floor, now_units, floor_anchor_units);
+#endif
     if (floor_anchor_units > UINT64_MAX - KAGE_VITA_FULLSPEED_GAME_TICK_UNITS)
         floor_anchor_units = now_units;
     s_next_game_due_units =
         floor_anchor_units + KAGE_VITA_FULLSPEED_GAME_TICK_UNITS;
     s_have_game_due = 1u;
     s_update_begin_us = now_us;
+#if defined(KAGE_VITA_KEEP_SPEED)
+    if (s_keep_speed_hold && s_have_last_due &&
+            s_last_due_units < UINT64_MAX) {
+        /* Lock the 60-Hz grid to the floor while debt can exist: a grid
+         * ahead of it makes the loop head sleep through the catch-up, one
+         * behind it trips the stale-tick drop.  Due stamps stay increasing. */
+        s_next_due_units = floor_anchor_units + KAGE_VITA_FULLSPEED_TICK_UNITS;
+        if (s_next_due_units <= s_last_due_units)
+            s_next_due_units = s_last_due_units + 1u;
+        floor_wait_units = 0u; /* already aligned: no second shift below */
+    }
+#endif
 #if defined(ISAAC_VITA_UPDATE_HITCH_PROBE)
     /* Diagnostic: baseline of the seam counters for this Game::Update.  Uses
      * the clock value above; reads no clock of its own. */
@@ -1083,6 +1171,10 @@ static void kage_vita_fullspeed_scheduler_clear(uint32_t runtime_enabled)
     s_game_update_return_site =
         KAGE_VITA_FULLSPEED_GAME_UPDATE_NORMAL_RETURN_RVA;
     s_consecutive_full_render_skips = 0u;
+#if defined(KAGE_VITA_KEEP_SPEED)
+    s_keep_speed_hold = 0u;
+    s_keep_speed_logged = 0u;
+#endif
     s_logged = 0u;
     s_disable_logged = 0u;
 #if defined(ISAAC_VITA_THEORA_RENDER_PRIORITY) && ISAAC_VITA_THEORA_RENDER_PRIORITY
@@ -1334,6 +1426,9 @@ void kage_vita_fullspeed_scheduler_note_loop_head(void)
 # if defined(KAGE_VITA_ADMIT_SLACK_UNITS)
             " admit-slack=" KAGE_VITA_STR(ISAAC_VITA_FULLSPEED_ADMIT_SLACK_US) "us"
 # endif
+#endif
+#if defined(KAGE_VITA_KEEP_SPEED)
+            " keep-speed=on"
 #endif
 #if defined(KAGE_VITA_GL_ADMIT_WAIT)
 # if KAGE_VITA_GL_ADMIT_WAIT == 2
@@ -1801,6 +1896,17 @@ int kage_vita_fullspeed_scheduler_plan_render(
             return 1;
         }
 #undef RENDER_FAILURE
+#if defined(KAGE_VITA_KEEP_SPEED)
+        /* Render-bound: never spend time the next update needs on an
+         * interpolated frame.  A floor already reached is debt here, not a
+         * menu, so the stock time test below must not see it. */
+        if (s_keep_speed_hold && s_have_game_due &&
+# if defined(ISAAC_VITA_THEORA_RENDER_PRIORITY) && ISAAC_VITA_THEORA_RENDER_PRIORITY
+                !video_priority &&
+# endif
+                now_units >= s_next_game_due_units)
+            another_tick_due = 1u;
+#endif
         /* Preserve the game's original even-phase Render when interpolation
          * is enabled and the following wrapper is not due yet.  Once a whole
          * tick is waiting, discard the interpolated frame first so the fixed
@@ -2191,6 +2297,34 @@ int kage_vita_fullspeed_scheduler_plan_render(
         return 1;
     }
 
+#if defined(KAGE_VITA_KEEP_SPEED)
+    if ((s_tick_flags & KAGE_VITA_TICK_GAME_BEGIN) == 0u) {
+        s_keep_speed_hold = 0u; /* menu, pause or cutscene: stock */
+    } else if (s_have_game_due && s_have_last_render && s_have_last_update &&
+               (s_keep_speed_hold || kage_vita_fullspeed_keep_speed_bound())) {
+        if (kage_vita_fullspeed_keep_speed_skip(now_units)) {
+            if (!s_keep_speed_logged) {
+                s_keep_speed_logged = 1u;
+                isaac_vita_log(
+                    "KAGE VITA KEEP SPEED: first skip tick=%u update=%u "
+                    "render=%u us",
+                    (unsigned)s_counters.wrapper_ticks,
+                    (unsigned)kage_vita_fullspeed_units_to_us(s_last_update_units),
+                    (unsigned)kage_vita_fullspeed_units_to_us(s_last_render_units));
+            }
+            ++s_consecutive_full_render_skips;
+            s_render_decision = 0u;
+            kage_vita_fullspeed_add_u32(&s_counters.render_skips, 1u);
+            kage_vita_fullspeed_add_u32(&s_counters.late_full_skips, 1u);
+            return 0;
+        }
+        if (another_tick_due)
+            kage_vita_fullspeed_add_u32(&s_counters.forced_renders, 1u);
+        s_consecutive_full_render_skips = 0u;
+        s_render_decision = 1u;
+        return 1;
+    }
+#endif
     /* Skipping a full-phase Render only pays when the loop can use the saved
      * time to get back on the grid and render more often later.  When one
      * Game::Update plus one Render no longer fit inside a floor period the
