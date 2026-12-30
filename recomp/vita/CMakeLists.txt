@@ -2716,6 +2716,13 @@ if(ISAAC_VITA_ROOM_GRID_REZERO_ELISION AND
    (ISAAC_VITA_SCAFFOLD_ONLY OR NOT ISAAC_VITA_KAGE))
   message(FATAL_ERROR "ROOM_GRID_REZERO_ELISION requires translated KAGE")
 endif()
+# Room backup fast path (host_vita_room_backup.c): three --wrap seams.
+option(ISAAC_VITA_ROOM_BACKUP_FAST
+       "On every door the game resets and refills a backup of all 525 room descriptors (00520160, 00314fc0). Reset descriptors with fresh-shaped buffers in place and copy only grid rows that differ from the default (--wrap=sub_002c4260, sub_003063a0, sub_002cc5b0)" OFF)
+if(ISAAC_VITA_ROOM_BACKUP_FAST AND
+   (ISAAC_VITA_SCAFFOLD_ONLY OR NOT ISAAC_VITA_TRANSLATED_CPU))
+  message(FATAL_ERROR "ROOM_BACKUP_FAST requires the generated runtime and TRANSLATED_CPU")
+endif()
 option(ISAAC_VITA_ROOM_RESET_DIRTY_PUBLISH
        "Publish only locally changed GPRs at six pinned room-reset calls; retain all calls, pushes and full reloads" OFF)
 if(ISAAC_VITA_ROOM_RESET_DIRTY_PUBLISH AND
@@ -9362,6 +9369,38 @@ else()
     set_property(SOURCE ${ISAAC_VITA_ROOM_GRID_REZERO_OWNERS}
       APPEND PROPERTY COMPILE_DEFINITIONS ISAAC_VITA_ROOM_GRID_REZERO_ELISION=1)
     message(STATUS "Isaac Vita RoomRecord grid: elide 447 redundant re-zero stores; final original row and lifecycle retained")
+  endif()
+  if(ISAAC_VITA_ROOM_BACKUP_FAST)
+    # --wrap only sees calls that cross translation units.
+    foreach(ISAAC_ROOM_BACKUP_FN 00520160 00314fc0 002c4260 003063a0 002cc5b0)
+      set(ISAAC_ROOM_BACKUP_OWNER_${ISAAC_ROOM_BACKUP_FN})
+      foreach(ISAAC_GENERATED_SOURCE IN LISTS ISAAC_GENERATED_C)
+        if(EXISTS "${ISAAC_GENERATED_SOURCE}")
+          isaac_generated_definition_lines("${ISAAC_GENERATED_SOURCE}"
+            ISAAC_ROOM_BACKUP_MATCH LIMIT_COUNT 2
+            REGEX "^void sub_${ISAAC_ROOM_BACKUP_FN}\\(CPU \\*__restrict c\\)$")
+          if(ISAAC_ROOM_BACKUP_MATCH)
+            list(APPEND ISAAC_ROOM_BACKUP_OWNER_${ISAAC_ROOM_BACKUP_FN}
+              "${ISAAC_GENERATED_SOURCE}")
+          endif()
+        endif()
+      endforeach()
+      list(LENGTH ISAAC_ROOM_BACKUP_OWNER_${ISAAC_ROOM_BACKUP_FN} ISAAC_ROOM_BACKUP_COUNT)
+      if(NOT ISAAC_ROOM_BACKUP_COUNT EQUAL 1)
+        message(FATAL_ERROR "ROOM_BACKUP_FAST: sub_${ISAAC_ROOM_BACKUP_FN} has ${ISAAC_ROOM_BACKUP_COUNT} owners")
+      endif()
+    endforeach()
+    if(ISAAC_ROOM_BACKUP_OWNER_00520160 STREQUAL ISAAC_ROOM_BACKUP_OWNER_002c4260 OR
+       ISAAC_ROOM_BACKUP_OWNER_00520160 STREQUAL ISAAC_ROOM_BACKUP_OWNER_003063a0 OR
+       ISAAC_ROOM_BACKUP_OWNER_00314fc0 STREQUAL ISAAC_ROOM_BACKUP_OWNER_002cc5b0)
+      message(FATAL_ERROR "ROOM_BACKUP_FAST: a wrapped call no longer crosses units")
+    endif()
+    list(APPEND ISAAC_VITA_RUNTIME_SOURCES "${ISAAC_RUNTIME}/host_vita_room_backup.c")
+    set_property(SOURCE "${ISAAC_RUNTIME}/host_vita_room_backup.c"
+      APPEND PROPERTY COMPILE_DEFINITIONS ISAAC_VITA_ROOM_BACKUP_FAST=1)
+    target_link_options(isaac_first_arm_fault PRIVATE
+      -Wl,--wrap=sub_002c4260,--wrap=sub_003063a0,--wrap=sub_002cc5b0)
+    message(STATUS "Isaac Vita room backup: in-place reset, default grid rows skipped on copy")
   endif()
   if(ISAAC_VITA_ROOM_RESET_DIRTY_PUBLISH)
     set(ISAAC_VITA_ROOM_RESET_PUBLISH_OWNERS)

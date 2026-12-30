@@ -5,6 +5,8 @@
 #  - music is fed between the sounds and images of a long load, so it should
 #    not run dry on a floor change;
 #  - larger decoded PNG rows may be reused too (same 4 MB reserve).
+#  - the room backup made on every door (73 + 40 ms before v0.2.0's own work on
+#    it) resets and copies only what changed;
 # Not run on a device.
 include("${CMAKE_CURRENT_LIST_DIR}/fast.cmake")
 set(ISAAC_VITA_GUEST_LINK_ID test:smooth CACHE STRING "" FORCE)
@@ -12,3 +14,7 @@ set(ISAAC_VITA_IMAGE_RETAIN_ADMIT_TOUCHED ON CACHE STRING "" FORCE)
 set(ISAAC_VITA_IMAGE_RETAIN_BUDGET_MB 24 CACHE STRING "" FORCE)
 set(ISAAC_VITA_NATIVE_PNG_REUSE_LARGE ON CACHE BOOL "" FORCE)
 set(ISAAC_VITA_LOAD_MUSIC_FEED ON CACHE BOOL "" FORCE)
+set(ISAAC_VITA_ROOM_BACKUP_FAST ON CACHE BOOL "" FORCE)
+# fast.cmake's F32_VFP grows the program by 2.4 MB (19.1 -> 21.5 MB). Here that
+# memory is worth more to the image cache, so it is off, as in the release.
+set(ISAAC_VITA_TRANSLATED_CPU_F32_VFP OFF CACHE BOOL "" FORCE)
