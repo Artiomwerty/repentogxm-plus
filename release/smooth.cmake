@@ -7,15 +7,18 @@
 #  - larger decoded PNG rows may be reused too (same 4 MB reserve).
 #  - the room backup made on every door (73 + 40 ms before v0.2.0's own work on
 #    it) resets and copies only what changed;
+#  - the four copies of the floor's rooms take 16 MB of the game's 81 MB heap
+#    instead of 41, which puts off the out-of-memory crash of long sessions;
 #  - button prompts use the game's own Vita icons;
 # Not run on a device.
 include("${CMAKE_CURRENT_LIST_DIR}/fast.cmake")
-set(ISAAC_VITA_GUEST_LINK_ID test:smooth2 CACHE STRING "" FORCE)
+set(ISAAC_VITA_GUEST_LINK_ID test:smooth3 CACHE STRING "" FORCE)
 set(ISAAC_VITA_IMAGE_RETAIN_ADMIT_TOUCHED ON CACHE STRING "" FORCE)
 set(ISAAC_VITA_IMAGE_RETAIN_BUDGET_MB 24 CACHE STRING "" FORCE)
 set(ISAAC_VITA_NATIVE_PNG_REUSE_LARGE ON CACHE BOOL "" FORCE)
 set(ISAAC_VITA_LOAD_MUSIC_FEED ON CACHE BOOL "" FORCE)
 set(ISAAC_VITA_ROOM_BACKUP_FAST ON CACHE BOOL "" FORCE)
+set(ISAAC_VITA_ROOM_BACKUP_COMPACT ON CACHE BOOL "" FORCE)
 set(ISAAC_VITA_BUTTON_ICONS ON CACHE BOOL "" FORCE)
 # fast.cmake's F32_VFP grows the program by 2.4 MB (19.1 -> 21.5 MB). Here that
 # memory is worth more to the image cache, so it is off, as in the release.

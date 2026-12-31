@@ -2726,6 +2726,12 @@ endif()
 # Room backup fast path (host_vita_room_backup.c): three --wrap seams.
 option(ISAAC_VITA_ROOM_BACKUP_FAST
        "On every door the game resets and refills a backup of all 525 room descriptors (00520160, 00314fc0). Reset descriptors with fresh-shaped buffers in place and copy only grid rows that differ from the default (--wrap=sub_002c4260, sub_003063a0, sub_002cc5b0)" OFF)
+option(ISAAC_VITA_ROOM_BACKUP_COMPACT
+       "With ROOM_BACKUP_FAST: empty room lists reserve nothing until used and empty rooms of the two rewind states share one default grid, about 25 MB less of the guest heap; logs heap use once a minute (--wrap=sub_0001ad80, sub_002c46a0, sub_002da150, sub_002da780, sub_000c3d60)" OFF)
+if(ISAAC_VITA_ROOM_BACKUP_COMPACT AND
+   (NOT ISAAC_VITA_ROOM_BACKUP_FAST OR NOT ISAAC_VITA_HEAP_OVERFLOW_MSPACE))
+  message(FATAL_ERROR "ROOM_BACKUP_COMPACT requires ROOM_BACKUP_FAST and HEAP_OVERFLOW_MSPACE")
+endif()
 if(ISAAC_VITA_ROOM_BACKUP_FAST AND
    (ISAAC_VITA_SCAFFOLD_ONLY OR NOT ISAAC_VITA_TRANSLATED_CPU))
   message(FATAL_ERROR "ROOM_BACKUP_FAST requires the generated runtime and TRANSLATED_CPU")
@@ -9433,6 +9439,30 @@ else()
     target_link_options(isaac_first_arm_fault PRIVATE
       -Wl,--wrap=sub_002c4260,--wrap=sub_003063a0,--wrap=sub_002cc5b0)
     message(STATUS "Isaac Vita room backup: in-place reset, default grid rows skipped on copy")
+    if(ISAAC_VITA_ROOM_BACKUP_COMPACT)
+      set(ISAAC_ROOM_COMPACT_LAYOUT)
+      foreach(ISAAC_GENERATED_SOURCE IN LISTS ISAAC_GENERATED_C)
+        if(EXISTS "${ISAAC_GENERATED_SOURCE}")
+          isaac_generated_definition_lines("${ISAAC_GENERATED_SOURCE}"
+            ISAAC_ROOM_BACKUP_MATCH LIMIT_COUNT 12
+            REGEX "^void sub_(0001ad80|002c46a0|002c4260|002da150|002da780|000c3d60|003ae2d0|003063a0|003062e0|002cc5b0|002cc290)\\(CPU \\*__restrict c\\)$")
+          list(LENGTH ISAAC_ROOM_BACKUP_MATCH ISAAC_ROOM_BACKUP_COUNT)
+          if(ISAAC_ROOM_BACKUP_COUNT)
+            list(APPEND ISAAC_ROOM_COMPACT_LAYOUT ${ISAAC_ROOM_BACKUP_COUNT})
+          endif()
+        endif()
+      endforeach()
+      # 0003 | 0021 | 0072: 2 | 0073: 2 | 0075: 2 | 0081: 2 | 0109
+      if(NOT "${ISAAC_ROOM_COMPACT_LAYOUT}" STREQUAL "1;1;2;2;2;2;1")
+        message(FATAL_ERROR "ROOM_BACKUP_COMPACT: unexpected unit layout ${ISAAC_ROOM_COMPACT_LAYOUT}")
+      endif()
+      set_property(SOURCE "${ISAAC_RUNTIME}/host_vita_room_backup.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS
+        ISAAC_VITA_ROOM_BACKUP_COMPACT=1 ISAAC_VITA_HEAP_OVERFLOW_MSPACE=1)
+      target_link_options(isaac_first_arm_fault PRIVATE
+        -Wl,--wrap=sub_0001ad80,--wrap=sub_002c46a0,--wrap=sub_002da150,--wrap=sub_002da780,--wrap=sub_000c3d60)
+      message(STATUS "Isaac Vita room backup: compact lists and shared empty rewind grids")
+    endif()
   endif()
   if(ISAAC_VITA_ROOM_RESET_DIRTY_PUBLISH)
     set(ISAAC_VITA_ROOM_RESET_PUBLISH_OWNERS)

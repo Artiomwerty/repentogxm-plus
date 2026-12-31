@@ -5,25 +5,31 @@
 #include "guest.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <sys/mman.h>
 
 #define REQUIRE(x) do { if (!(x)) { \
     fprintf(stderr, "room backup oracle line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
-enum { SLOTS = 0x20d, SLOT = 0xb8, STATE = 0x1fb00, LEVEL = 0x19000, STACK = 0x40000 };
+enum { SLOTS = 0x20d, SLOT = 0xb8, STATES = 3, GAME = 0x284000, STATE = 0x1fb00, LEVEL = 0x19000, STACK = 0x40000 };
 unsigned char *g_guest_coverage_functions, *g_guest_coverage_cases;
 uint32_t g_guest_fs_base_cached;
 #ifdef ISAAC_VITA_ROOM_BACKUP_ORACLE
 extern uint32_t g_room_backup_counts[4];
 #endif
 static uint8_t *s_stack;
-static uint32_t s_allocations, s_live, s_tib[64];
+static uint32_t s_allocations, s_live, s_bytes, s_tib[64];
 static CPU s_cpu;
 
 void sub_00520160(CPU *__restrict c);
 void sub_00314fc0(CPU *__restrict c);
 void sub_002c4260(CPU *__restrict c);
 void sub_002da780(CPU *__restrict c);
+void sub_000c3d60(CPU *__restrict c);
+void sub_000c0300(CPU *__restrict c);
+void sub_002c46a0(CPU *__restrict c);
+void sub_003062e0(CPU *__restrict c);
+void sub_002cc5b0(CPU *__restrict c);
 
 uint32_t (guest_fs_base)(CPU *__restrict c) { (void)c; return (uint32_t)(uintptr_t)s_tib; }
 void guest_fault(CPU *__restrict c, uint32_t a, const char *what)
@@ -43,13 +49,14 @@ static uint32_t take(uint32_t n)
 {
     uint8_t *p = NULL;
     REQUIRE(!posix_memalign((void **)&p, 32, n + 64U));
+    s_bytes += (uint32_t)malloc_usable_size(p);
     memset(p, 0xa5 ^ (int)(++s_allocations * 7U), n + 64U);
     ++s_live;
     return (uint32_t)(uintptr_t)p;
 }
 void __wrap_sub_005eacf8(CPU *__restrict c) { c->eax = take(ld32(c->esp + 4U)); c->ecx = 0xc0dec0deU; c->edx = 0xd0d0U; c->esp += 4U; }
 void __wrap_sub_005eb08e(CPU *__restrict c)
-{ uint32_t p = ld32(c->esp + 4U); if (p) { free((void *)(uintptr_t)p); --s_live; } c->eax = c->ecx = 0xdeadU; c->esp += 4U; }
+{ uint32_t p = ld32(c->esp + 4U); if (p) { s_bytes -= (uint32_t)malloc_usable_size((void *)(uintptr_t)p); free((void *)(uintptr_t)p); --s_live; } c->eax = c->ecx = 0xdeadU; c->esp += 4U; }
 void __wrap_sub_005ec152(CPU *__restrict c)
 { memset((void *)(uintptr_t)ld32(c->esp + 4U), (int)ld32(c->esp + 8U), ld32(c->esp + 12U)); c->eax = ld32(c->esp + 4U); c->esp += 4U; }
 void __wrap_sub_005ec358(CPU *__restrict c)
@@ -98,6 +105,15 @@ static void visit(uint32_t slot, int lists)
             for (uint32_t k = 0U; k < 0x14U; ++k) ((uint32_t *)(void *)(tmp + i * 0x68U))[k] = rnd(1000U);
         uint32_t a = (uint32_t)(uintptr_t)tmp, args[3] = { a, a + n * 0x68U, 0U };
         call(sub_002da780, slot + at, 3U, args);
+        for (uint32_t i = rnd(3U); i--;) {
+            const uint32_t end = ld32(slot + at + 4U), entry[2] = { end, a };
+            if (end != ld32(slot + at + 8U)) {
+                call(sub_000c0300, end, 1U, &a);
+                st32(slot + at + 4U, end + 0x68U);
+            } else {
+                call(sub_000c3d60, slot + at, 2U, entry);
+            }
+        }
         free(tmp);
     }
     if (!ld32(slot + 0x84U) && !rnd(3U)) {
@@ -121,7 +137,8 @@ static void digest_slot(uint32_t slot, int garbage)
     for (uint32_t at = 0U; at < 0x3800U; at += 4U) mix(ld32(grid + at) & ((at & 31U) == 24U ? 0xffU : ~0U));
     for (uint32_t v = 0x74U; v <= 0x88U; v += 0x14U) {
         const uint32_t b = ld32(slot + v), e = ld32(slot + v + 4U);
-        mix(e - b); mix(ld32(slot + v + 8U) - b);
+        /* Capacity is the one thing COMPACT changes. */
+        mix(e - b); REQUIRE(ld32(slot + v + 8U) >= e);
         /* +51..+53 and +64..+67 are padding the element copy skips. */
         for (uint32_t p = b; p < e; p += 4U) {
             const uint32_t at = (p - b) % 0x68U;
@@ -133,10 +150,12 @@ static void digest_slot(uint32_t slot, int garbage)
 static void report(const char *what, uint32_t round, uint32_t state)
 {
     s_hash = 1469598103934665603ULL;
-    for (uint32_t i = 0U; i < SLOTS; ++i) digest_slot(state + 0x254U + i * SLOT, *what == 'c');
+    for (uint32_t i = 0U; i < SLOTS; ++i) digest_slot(state + 0x254U + i * SLOT, *what != 'r');
+    if (*what == 'f') goto done; /* the floor: descriptors only */
     for (uint32_t at = 0U; at < 0x254U; at += 4U) mix(ld32(state + at));
     for (uint32_t at = 0x254U + SLOTS * SLOT; at < 0x19ca0U; at += 4U) if (at < 0x19440U || at >= 0x1945cU) mix(ld32(state + at) & (at == 0x19c68U || at == 0x19c70U ? 0xffU : ~0U)); /* one-byte fields copied as words */
-    printf("%s %u %016llx live=%u\n", what, round, (unsigned long long)s_hash, s_live);
+done:
+    printf("%s %u %016llx\n", what, round, (unsigned long long)s_hash);
 }
 
 int main(int argc, char **argv)
@@ -152,28 +171,56 @@ int main(int argc, char **argv)
     s_cpu.stack_floor = (uint32_t)(uintptr_t)s_stack + 64U;
     s_cpu.stack_ceiling = (uint32_t)(uintptr_t)s_stack + STACK;
     s_cpu.esp = s_cpu.stack_ceiling - 0x1000U;
-    uint32_t states[2], level = (uint32_t)(uintptr_t)calloc(1, LEVEL);
-    for (int k = 0; k < 2; ++k) {
-        states[k] = (uint32_t)(uintptr_t)calloc(1, STATE);
+    /* Two rewind states inside Game, and the save state. */
+    uint32_t states[STATES], level = (uint32_t)(uintptr_t)calloc(1, LEVEL);
+    const uint32_t game = (uint32_t)(uintptr_t)calloc(1, GAME);
+    states[0] = game + 0x24364cU; states[1] = states[0] + 0x20298U;
+    states[2] = (uint32_t)(uintptr_t)calloc(1, STATE);
+    for (uint32_t k = 0U; k < STATES; ++k)
         for (uint32_t i = 0U; i < SLOTS; ++i) call(sub_002c4260, states[k] + 0x254U + i * SLOT, 0U, NULL);
-    }
+    st32(0x987fd65cU, game); /* set once the constructor is done */
     for (uint32_t i = 0U; i < SLOTS; ++i) call(sub_002c4260, level + 0x14U + i * SLOT, 0U, NULL);
     /* The constructor leaves +a4..+ab as heap garbage; make both runs equal. */
     for (uint32_t i = 0U; i < SLOTS; ++i) { st32(level + 0xb8U + i * SLOT, 0U); st32(level + 0xbcU + i * SLOT, 0U); }
     const uint32_t doors = (uint32_t)strtoul(argv[3], NULL, 0);
+    uint32_t made[STATES] = { 0U, 0U, 0U }, bytes = 0U;
     for (uint32_t d = 0U; d < doors; ++d) {
-        const uint32_t state = states[rnd(4U) == 0U];
+        const uint32_t which = rnd(4U) ? d & 1U : 2U, state = states[which];
         for (uint32_t i = 0U, n = 1U + rnd(4U); i < n; ++i) visit(level + 0x14U + rnd(rnd(3U) ? 30U : SLOTS) * SLOT, 1);
-        /* Something else wrote to the old backup: a load, an earlier floor. */
-        if (rnd(2U)) for (uint32_t i = 0U; i < 5U; ++i) visit(state + 0x254U + rnd(SLOTS) * SLOT, rnd(2U) == 0U);
+        /* The save state is also written by a load. */
+        if (which == 2U && rnd(2U)) {
+            for (uint32_t i = 0U; i < 5U; ++i) visit(state + 0x254U + rnd(SLOTS) * SLOT, rnd(2U) == 0U);
+            for (uint32_t k = 0U; k < STATES; ++k) if (made[k]) report("load", d, states[k]);
+        }
         call(sub_00520160, state, 0U, NULL); report("reset", d, state);
         call(sub_00314fc0, level, 1U, &state); report("copy", d, state);
+        made[which] = 1U;
+        if (d >= doors / 2U && s_bytes > bytes) bytes = s_bytes; /* settled */
+        const uint32_t back = rnd(STATES);
+        if (made[back] && !rnd(3U)) {
+            /* Rewind: 00314570 resets the floor and copies the state back. */
+            call(sub_003062e0, level, 0U, NULL);
+            for (uint32_t i = 0U; i < SLOTS; ++i) {
+                const uint32_t slot = states[back] + 0x254U + i * SLOT;
+                call(sub_002cc5b0, level + 0x14U + i * SLOT, 1U, &slot);
+            }
+            report("floor", d, level + 0x14U - 0x254U);
+            report("state", d, states[back]);
+        } else if (!rnd(6U)) {
+            call(sub_003062e0, level, 0U, NULL); /* a new floor */
+            for (uint32_t i = 0U; i < SLOTS; ++i) { st32(level + 0xb8U + i * SLOT, 0U); st32(level + 0xbcU + i * SLOT, 0U); }
+        }
     }
+    for (uint32_t i = 0U; i < SLOTS; ++i) {
+        for (uint32_t k = 0U; k < STATES; ++k) call(sub_002c46a0, states[k] + 0x254U + i * SLOT, 0U, NULL);
+        call(sub_002c46a0, level + 0x14U + i * SLOT, 0U, NULL);
+    }
+    REQUIRE(s_live == 0U);
 #ifdef ISAAC_VITA_ROOM_BACKUP_ORACLE
-    fprintf(stderr, "%u %u %u %u %u\n", g_room_backup_counts[0], g_room_backup_counts[1],
-            g_room_backup_counts[2], g_room_backup_counts[3], s_allocations);
+    fprintf(stderr, "%u %u %u %u %u %u\n", g_room_backup_counts[0], g_room_backup_counts[1],
+            g_room_backup_counts[2], g_room_backup_counts[3], s_allocations, bytes);
 #else
-    fprintf(stderr, "0 0 0 0 %u\n", s_allocations);
+    fprintf(stderr, "0 0 0 0 %u %u\n", s_allocations, bytes);
 #endif
     return 0;
 }
