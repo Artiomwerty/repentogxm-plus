@@ -2716,6 +2716,13 @@ if(ISAAC_VITA_ROOM_GRID_REZERO_ELISION AND
    (ISAAC_VITA_SCAFFOLD_ONLY OR NOT ISAAC_VITA_KAGE))
   message(FATAL_ERROR "ROOM_GRID_REZERO_ELISION requires translated KAGE")
 endif()
+# Vita button prompts (host_vita_button_icons.c): three --wrap seams.
+option(ISAAC_VITA_BUTTON_ICONS
+       "Show the game's own Vita (else PS4) button icons instead of the Xbox ones, matched to the port's fixed controls (--wrap=sub_000054f0, sub_00005740, sub_00003c00)" OFF)
+if(ISAAC_VITA_BUTTON_ICONS AND
+   (ISAAC_VITA_SCAFFOLD_ONLY OR NOT ISAAC_VITA_TRANSLATED_CPU))
+  message(FATAL_ERROR "BUTTON_ICONS requires the generated runtime and TRANSLATED_CPU")
+endif()
 # Room backup fast path (host_vita_room_backup.c): three --wrap seams.
 option(ISAAC_VITA_ROOM_BACKUP_FAST
        "On every door the game resets and refills a backup of all 525 room descriptors (00520160, 00314fc0). Reset descriptors with fresh-shaped buffers in place and copy only grid rows that differ from the default (--wrap=sub_002c4260, sub_003063a0, sub_002cc5b0)" OFF)
@@ -9369,6 +9376,31 @@ else()
     set_property(SOURCE ${ISAAC_VITA_ROOM_GRID_REZERO_OWNERS}
       APPEND PROPERTY COMPILE_DEFINITIONS ISAAC_VITA_ROOM_GRID_REZERO_ELISION=1)
     message(STATUS "Isaac Vita RoomRecord grid: elide 447 redundant re-zero stores; final original row and lifecycle retained")
+  endif()
+  if(ISAAC_VITA_BUTTON_ICONS)
+    # --wrap only sees calls that cross translation units: the wrapped sprite
+    # functions share a unit that must not hold their three wrapped callers.
+    set(ISAAC_BUTTON_ICONS_OWNERS)
+    foreach(ISAAC_GENERATED_SOURCE IN LISTS ISAAC_GENERATED_C)
+      if(EXISTS "${ISAAC_GENERATED_SOURCE}")
+        isaac_generated_definition_lines("${ISAAC_GENERATED_SOURCE}"
+          ISAAC_BUTTON_ICONS_MATCH LIMIT_COUNT 5
+          REGEX "^void sub_(000054f0|00005740|00003c00|004b5460|0048f3f0)\\(CPU \\*__restrict c\\)$")
+        list(LENGTH ISAAC_BUTTON_ICONS_MATCH ISAAC_BUTTON_ICONS_COUNT)
+        if(ISAAC_BUTTON_ICONS_COUNT)
+          list(APPEND ISAAC_BUTTON_ICONS_OWNERS ${ISAAC_BUTTON_ICONS_COUNT})
+        endif()
+      endif()
+    endforeach()
+    if(NOT "${ISAAC_BUTTON_ICONS_OWNERS}" STREQUAL "3;1;1")
+      message(FATAL_ERROR "BUTTON_ICONS: unexpected unit layout ${ISAAC_BUTTON_ICONS_OWNERS}")
+    endif()
+    list(APPEND ISAAC_VITA_RUNTIME_SOURCES "${ISAAC_RUNTIME}/host_vita_button_icons.c")
+    set_property(SOURCE "${ISAAC_RUNTIME}/host_vita_button_icons.c"
+      APPEND PROPERTY COMPILE_DEFINITIONS ISAAC_VITA_BUTTON_ICONS=1)
+    target_link_options(isaac_first_arm_fault PRIVATE
+      -Wl,--wrap=sub_000054f0,--wrap=sub_00005740,--wrap=sub_00003c00)
+    message(STATUS "Isaac Vita button icons: Vita, else PS4, else the game's choice")
   endif()
   if(ISAAC_VITA_ROOM_BACKUP_FAST)
     # --wrap only sees calls that cross translation units.
